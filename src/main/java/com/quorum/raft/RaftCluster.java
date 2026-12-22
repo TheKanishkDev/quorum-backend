@@ -223,6 +223,7 @@ public class RaftCluster {
             event(candidate.name + " did not win the election for term "
                     + candidate.currentTerm + ": received " + votes
                     + "/5 votes, short of the majority of " + MAJORITY
+                    + ". Votes received from: " + String.join(", ", voters)
                     + ". Randomized election timeouts will stagger the next election"
                     + " and prevent repeated split votes.");
         }
