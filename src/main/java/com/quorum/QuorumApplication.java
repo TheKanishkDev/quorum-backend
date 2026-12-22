@@ -19,8 +19,8 @@ public class QuorumApplication {
      * The Raft cluster is framework-free; Spring only hosts it.
      * Node state persists under quorum.data-dir (env QUORUM_DATA_DIR,
      * default ./data) so committed data survives a backend restart.
-     * Set QUORUM_DATA_DIR to an empty value only if you deliberately
-     * want an in-memory lab that forgets everything on restart.
+     * Set QUORUM_DATA_DIR to an empty value only for a deliberately
+     * in-memory cluster that discards all state on restart.
      */
     @Bean(initMethod = "start", destroyMethod = "stop")
     public RaftCluster raftCluster(@Value("${quorum.data-dir:./data}") String dataDir) {

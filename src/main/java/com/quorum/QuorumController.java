@@ -22,15 +22,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * REST + SSE API for the Quorum lab. The frontend is a separate
+ * REST + SSE API for Quorum. The frontend is a separate
  * deployable unit and talks to this backend only through these
  * endpoints. CORS origins are env-configurable (CORS_ORIGINS,
- * comma-separated; "*" default for the local lab).
+ * comma-separated; "*" is the default for local development).
  *
  * Error contract: invalid input -> 400 {ok:false,error,message};
  * a write the cluster safely refuses (no leader, via-node down or not
  * leader, minority partition) -> 409 {ok:false,committed:false,
- * error:"write_rejected",message} with the plain-language reason.
+ * error:"write_rejected",message} with a descriptive rejection reason.
  */
 @RestController
 @RequestMapping("/api")
@@ -110,7 +110,7 @@ public class QuorumController {
     public ResponseEntity<Map<String, Object>> write(@RequestBody(required = false) WriteRequest req) {
         if (req == null) {
             return error(HttpStatus.BAD_REQUEST, "invalid_request",
-                    "Write body missing hai sir — {key, value, via?} bhejo.");
+                    "Request body is required: expected JSON {key, value, via?}.");
         }
         String key = req.key() == null ? "" : req.key().trim();
         String value = req.value() == null ? "" : req.value().trim();
@@ -159,7 +159,7 @@ public class QuorumController {
             @RequestBody(required = false) PartitionRequest req) {
         if (req == null || req.enabled() == null) {
             return error(HttpStatus.BAD_REQUEST, "invalid_request",
-                    "Partition body mein {enabled: true/false} chahiye sir.");
+                    "Request body must contain {enabled: true/false}.");
         }
         Map<String, Object> result = cluster.setPartition(req.enabled());
         pushState(true);
@@ -170,7 +170,7 @@ public class QuorumController {
     public Map<String, Object> reset() {
         cluster.reset();
         pushState(true);
-        return Map.of("ok", true, "message", "Reset ho gaya sir.");
+        return Map.of("ok", true, "message", "Cluster reset successfully.");
     }
 
     private ResponseEntity<Map<String, Object>> error(HttpStatus status, String code, String message) {
