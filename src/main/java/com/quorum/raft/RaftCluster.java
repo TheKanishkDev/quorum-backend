@@ -19,9 +19,9 @@ import java.util.function.Consumer;
  * (3 of 5) required to elect a leader and to commit an entry, log
  * consistency check with conflict truncation, commit propagation.
  *
- * Honest scope note: in this hosted/lab build the 5 nodes run as objects
- * in ONE JVM process, so "kill" and "partition" are simulated flags.
- * The consensus logic itself is real, not scripted. Each node's durable
+ * Scope note: in this deployment the 5 nodes run as objects in a single
+ * JVM process, so node failure and network partition are simulated flags.
+ * The consensus logic itself is fully implemented, not scripted. Each node's durable
  * Raft state (term, votedFor, log, commitIndex) is persisted to its own
  * file under the configured data directory, so committed data and votes
  * survive a backend restart. docker-compose.yml documents the
@@ -36,7 +36,7 @@ public class RaftCluster {
     public final List<RaftNode> nodes = new ArrayList<>();
     public boolean partitioned = false;
 
-    /** Human-readable Hinglish event log for the UI. */
+    /** Human-readable event log describing cluster activity for the UI. */
     public final Deque<Map<String, Object>> events = new ArrayDeque<>();
     /** Recent RPC messages, so the frontend can animate packet flow. */
     public final Deque<Map<String, Object>> messages = new ArrayDeque<>();
@@ -79,9 +79,9 @@ public class RaftCluster {
             nodes.add(node);
         }
         if (restored > 0) {
-            event("Backend restart ke baad " + restored + "/5 servers ne apna saved data disk se wapas load kiya — committed entries, term aur vote sab safe hain. Ab naya leader chuna jayega.");
+            event("Cluster restarted: restored persisted state for " + restored + "/5 nodes from disk (log, current term, vote, and commit index). A new leader election will begin.");
         } else {
-            event("System chalu hua — 5 servers leader chun rahe hain. Jise 3 ya zyada vote milenge, wahi leader banega.");
+            event("Cluster started: 5 nodes are electing a leader. A candidate requires a majority of 3/5 votes to become leader.");
         }
     }
 
@@ -154,7 +154,7 @@ public class RaftCluster {
                 stores.get(i).save(lastPersisted[i]);
             }
         }
-        event("Reset ho gaya sir — saara data saaf (disk par bhi), 5 servers phir se leader chun rahe hain.");
+        event("Cluster reset: all node state cleared, including persisted state. A new leader election is in progress.");
     }
 
     // ------------------------------------------------------------------
@@ -198,7 +198,7 @@ public class RaftCluster {
         candidate.resetElectionTimer();
         int votes = 1; // self-vote
         List<String> voters = new ArrayList<>();
-        voters.add(candidate.name + " (khud ko)");
+        voters.add(candidate.name + " (self-vote)");
 
         for (RaftNode peer : nodes) {
             if (peer == candidate || !reachable(candidate, peer)) continue;
@@ -214,15 +214,17 @@ public class RaftCluster {
             candidate.role = RaftNode.Role.LEADER;
             candidate.leaderId = candidate.id;
             candidate.lastHeartbeatSentMs = 0;
-            event("👑 " + candidate.name + " LEADER ban gaya (term " + candidate.currentTerm
-                    + ") — " + votes + "/5 vote mile: " + String.join(", ", voters)
-                    + ". Majority 3 chahiye thi, mil gayi.");
+            event(candidate.name + " elected leader for term " + candidate.currentTerm
+                    + " with " + votes + "/5 votes (majority: " + MAJORITY
+                    + "). Votes received from: " + String.join(", ", voters) + ".");
             broadcastAppendEntries(candidate);
         } else {
             candidate.role = RaftNode.Role.FOLLOWER;
-            event(candidate.name + " leader banne gaya par sirf " + votes
-                    + "/5 vote mile — majority (3) nahi bani, isliye leader nahi bana. "
-                    + "Random timer ki wajah se agla election koi aur pehle shuru karega, loop nahi chalega.");
+            event(candidate.name + " did not win the election for term "
+                    + candidate.currentTerm + ": received " + votes
+                    + "/5 votes, short of the majority of " + MAJORITY
+                    + ". Randomized election timeouts will stagger the next election"
+                    + " and prevent repeated split votes.");
         }
     }
 
@@ -256,7 +258,7 @@ public class RaftCluster {
     /** Raft AppendEntries RPC handler on the receiving node. */
     private boolean handleAppendEntries(RaftNode follower, RaftNode leader) {
         if (leader.currentTerm < follower.currentTerm) return false;
-        // A legitimate leader exists for this term: step down and obey.
+        // A legitimate leader exists for this term: step down to follower.
         follower.becomeFollower(leader.currentTerm);
         follower.leaderId = leader.id;
         follower.resetElectionTimer();
@@ -321,48 +323,54 @@ public class RaftCluster {
     // ------------------------------------------------------------------
     public synchronized Map<String, Object> write(String key, String value, Integer viaNodeId) {
         if (key == null || key.isBlank() || key.length() > 64) {
-            throw new IllegalArgumentException("Key khali nahi ho sakti aur 64 characters se lambi nahi ho sakti.");
+            throw new IllegalArgumentException("Key must not be blank and must not exceed 64 characters.");
         }
         if (value == null || value.isBlank() || value.length() > 256) {
-            throw new IllegalArgumentException("Value khali nahi ho sakti aur 256 characters se lambi nahi ho sakti.");
+            throw new IllegalArgumentException("Value must not be blank and must not exceed 256 characters.");
         }
         if (viaNodeId != null && (viaNodeId < 0 || viaNodeId >= NODE_COUNT)) {
-            throw new IllegalArgumentException("Via node 0 se " + (NODE_COUNT - 1) + " ke beech hona chahiye.");
+            throw new IllegalArgumentException("Via node id must be between 0 and " + (NODE_COUNT - 1) + ".");
         }
         Map<String, Object> result = new LinkedHashMap<>();
         RaftNode leader;
         if (viaNodeId != null) {
             RaftNode via = nodes.get(viaNodeId);
             if (via.down) {
-                return reject(result, via.name + " band hai sir, usse write nahi ho sakta.");
+                return reject(result, "Write rejected: " + via.name + " is down and cannot accept writes.");
             }
             if (via.role != RaftNode.Role.LEADER) {
-                return reject(result, via.name + " leader nahi hai (" + via.role
-                        + " hai). Write sirf leader leta hai"
-                        + (via.leaderId != null ? " — leader hai " + nodes.get(via.leaderId).name + "." : "."));
+                return reject(result, "Write rejected: " + via.name
+                        + " is not the leader (current role: " + via.role
+                        + "). Writes are accepted only by the leader"
+                        + (via.leaderId != null
+                                ? " (current leader: " + nodes.get(via.leaderId).name + ")."
+                                : "."));
             }
             leader = via;
         } else {
             leader = currentLeader();
             if (leader == null) {
-                return reject(result, "Abhi koi leader nahi hai sir — election chal raha hai ya majority servers band hain. "
-                        + "Leader ke bina write nahi hota, yehi safety hai.");
+                return reject(result, "Write rejected: no leader is currently available. "
+                        + "An election may be in progress, or too few nodes are reachable "
+                        + "to form a majority. Writes require a leader.");
             }
         }
 
         int reach = reachableCount(leader);
         if (reach < MAJORITY) {
-            event("⛔ Write reject: leader " + leader.name + " ke paas sirf " + reach
-                    + "/5 servers hain. Majority (3) ke bina data pakka save nahi ho sakta, "
-                    + "isliye system ne galat copy banane se mana kar diya.");
-            return reject(result, "Leader " + leader.name + " minority mein hai — sirf " + reach
-                    + "/5 servers uske saath hain, majority 3 chahiye. Write reject, data safe raha.");
+            event("Write rejected: leader " + leader.name + " can reach only " + reach
+                    + "/5 nodes, short of the majority of " + MAJORITY
+                    + " required to commit. No entry was appended.");
+            return reject(result, "Write rejected: leader " + leader.name
+                    + " is in the minority partition and cannot reach a majority"
+                    + " (reachable: " + reach + "/5 nodes; majority: " + MAJORITY
+                    + "). The write was not committed.");
         }
 
         LogEntry entry = new LogEntry(leader.currentTerm, key, value);
         leader.log.add(entry);
-        event("✍️ User ne leader " + leader.name + " ko diya: " + entry.display()
-                + ". Leader ne apne log mein likha, ab copies bhej raha hai…");
+        event("Write received by leader " + leader.name + ": " + entry.display()
+                + ". Entry appended to the leader log; replication to followers is in progress.");
         broadcastAppendEntries(leader);
 
         int holders = 0;
@@ -371,16 +379,19 @@ public class RaftCluster {
         }
         boolean committed = leader.commitIndex >= leader.log.size() - 1;
         if (committed) {
-            event("✅ " + entry.display() + " commit ho gaya — " + holders
-                    + "/5 servers par copy hai, majority mil gayi. Ab leader band bhi ho jaye to data nahi khoyega.");
+            event("Entry committed: " + entry.display() + " is replicated on " + holders
+                    + "/5 nodes (majority: " + MAJORITY
+                    + ") and will survive a leader failure.");
         }
         result.put("ok", committed);
         result.put("committed", committed);
         result.put("leader", leader.name);
         result.put("copies", holders);
         result.put("message", committed
-                ? entry.display() + " pakka save ho gaya (" + holders + "/5 copies)."
-                : "Entry leader ke paas hai par abhi commit nahi hua.");
+                ? entry.display() + " committed successfully (" + holders
+                        + "/5 nodes hold the entry)."
+                : "Entry appended to the leader log but not yet committed; "
+                        + "a majority acknowledgement is still required.");
         persistChanged();
         return result;
     }
@@ -404,11 +415,11 @@ public class RaftCluster {
     }
 
     // ------------------------------------------------------------------
-    // chaos controls
+    // fault-injection controls
     // ------------------------------------------------------------------
     public synchronized Map<String, Object> toggleNode(int id) {
         if (id < 0 || id >= NODE_COUNT) {
-            throw new IllegalArgumentException("Node id 0 se " + (NODE_COUNT - 1) + " ke beech hona chahiye.");
+            throw new IllegalArgumentException("Node id must be between 0 and " + (NODE_COUNT - 1) + ".");
         }
         RaftNode n = nodes.get(id);
         n.down = !n.down;
@@ -416,14 +427,16 @@ public class RaftCluster {
             boolean wasLeader = n.role == RaftNode.Role.LEADER;
             n.role = RaftNode.Role.FOLLOWER;
             n.leaderId = null;
-            event("💀 " + n.name + " band ho gaya." + (wasLeader
-                    ? " Leader gaya! Heartbeat ruk gaya, baaki servers naya leader chunenge — data unke paas safe hai."
-                    : " Baaki servers kaam jaari rakhenge."));
+            event(n.name + " is down." + (wasLeader
+                    ? " The leader has failed; heartbeats have stopped and the remaining"
+                            + " nodes will elect a new leader. Committed entries remain"
+                            + " available on the surviving nodes."
+                    : " The remaining nodes will continue operating."));
         } else {
             n.role = RaftNode.Role.FOLLOWER;
             n.leaderId = null;
             n.resetElectionTimer();
-            event("🟢 " + n.name + " wapas chalu hua. Leader use latest data copy bhej kar barabar kar dega (catch-up).");
+            event(n.name + " has rejoined the cluster as a follower. The leader will replicate any missing log entries and advance its commit index (catch-up).");
             RaftNode leader = currentLeader();
             if (leader != null && reachable(leader, n)) {
                 handleAppendEntries(n, leader);
@@ -436,7 +449,7 @@ public class RaftCluster {
     public synchronized Map<String, Object> killLeader() {
         RaftNode leader = currentLeader();
         if (leader == null) {
-            return Map.of("ok", false, "message", "Abhi koi leader hi nahi hai sir.");
+            return Map.of("ok", false, "message", "No leader is currently available to terminate.");
         }
         return toggleNode(leader.id);
     }
@@ -449,11 +462,13 @@ public class RaftCluster {
             nodes.get(2).partitionGroup = 1;
             nodes.get(3).partitionGroup = 1;
             nodes.get(4).partitionGroup = 1;
-            event("✂️ Network kat gaya: [Node A, Node B] ek taraf, [Node C, Node D, Node E] doosri taraf. "
-                    + "Chhota group (2) leader nahi bana sakta kyunki majority 3 chahiye — "
-                    + "isliye do alag galat data kabhi nahi banega. Bada group kaam karta rahega.");
+            event("Network partition created: [Node A, Node B] | [Node C, Node D, Node E]. "
+                    + "The minority partition (2 nodes) cannot elect a leader or commit writes"
+                    + " because a majority of " + MAJORITY + " is required; the majority"
+                    + " partition (3 nodes) remains available. This prevents divergent"
+                    + " committed state.");
         } else {
-            event("🔗 Network jud gaya — sab servers phir ek saath hain. Leader sabko latest copy bhej kar barabar kar dega.");
+            event("Network partition healed: all 5 nodes are reachable again. The leader will replicate the latest log entries so that all nodes converge.");
             RaftNode leader = currentLeader();
             if (leader != null) broadcastAppendEntries(leader);
         }

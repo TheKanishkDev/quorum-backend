@@ -7,9 +7,9 @@ import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * One Raft server. Holds its OWN state (role, term, votedFor, log,
- * commitIndex, key-value store) exactly like a real Raft peer.
- * Framework-free on purpose: this class drops into Spring Boot unchanged.
+ * One Raft node. Holds its own state (role, term, votedFor, log,
+ * commitIndex, key-value store), as a Raft peer would.
+ * Framework-free by design, so it can be hosted by Spring Boot unchanged.
  */
 public class RaftNode {
 
@@ -30,7 +30,7 @@ public class RaftNode {
     public Integer leaderId = null;
     public final Map<String, String> kv = new LinkedHashMap<>();
 
-    // --- lab controls ---
+    // --- fault-injection controls ---
     public boolean down = false;
     public int partitionGroup = 0;    // 0 or 1 when network is partitioned
 
@@ -46,9 +46,9 @@ public class RaftNode {
 
     /**
      * Randomized election timeout (1500-3000 ms). This randomness is what
-     * breaks split votes: if every node self-votes, the node whose timer
-     * fires first next round asks for votes before the others wake up,
-     * so a majority forms instead of looping forever.
+     * breaks split votes: if every node votes for itself, the node whose
+     * timer expires first in the next round requests votes before the
+     * others time out, so a majority can form instead of repeating.
      */
     public void resetElectionTimer() {
         electionDeadlineMs = System.currentTimeMillis()
