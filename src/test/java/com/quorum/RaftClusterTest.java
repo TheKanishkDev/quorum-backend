@@ -177,7 +177,7 @@ class RaftClusterTest {
                 .findFirst().orElseThrow();
         Map<String, Object> result = cluster.write("balance", "5000", follower.id);
         assertEquals(Boolean.FALSE, result.get("committed"));
-        assertTrue(String.valueOf(result.get("message")).contains("leader nahi hai"),
+        assertTrue(String.valueOf(result.get("message")).contains("is not the leader"),
                 "rejection must explain only the leader takes writes");
         assertTrue(follower.log.isEmpty(), "rejected via-follower write must not append anywhere");
     }
